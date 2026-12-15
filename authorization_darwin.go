@@ -151,6 +151,10 @@ func (r *Ref) AcquireAdmin() error {
 // EOF to wait for it to finish. The exit status of the tool is not available
 // from this API, so a tool must report its outcome on stdout.
 //
+// The tool's process is not ours to wait for: the API does not return its pid,
+// so it is reaped only when the caller exits. Closing the pipe closes both
+// directions at once; read to EOF first.
+//
 // The tool is started with an argv taken from the caller: it must validate
 // every argument itself.
 func (r *Ref) Run(tool string, args ...string) (Pipe, error) {
@@ -170,6 +174,12 @@ func (r *Ref) Run(tool string, args ...string) (Pipe, error) {
 		bufs[i] = append([]byte(a), 0)
 		argv[i] = &bufs[i][0]
 	}
+	// The pipe's descriptor is not known to be close-on-exec while it is in the
+	// framework's FILE: no os/exec child may be forked between its creation and
+	// our own close-on-exec duplicate, or it would inherit a channel to a root
+	// process. os/exec forks under ForkLock.Lock, so a read lock excludes it.
+	syscall.ForkLock.RLock()
+	defer syscall.ForkLock.RUnlock()
 	var file uintptr
 	st := authorizationExecute(r.ref, &path[0], 0, &argv[0], &file)
 	runtime.KeepAlive(path)
